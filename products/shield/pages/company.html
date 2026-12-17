@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Real Company: is this company real?</title>
+<meta name="description" content="Check any company: registration age, owners and directors, sanctions, website safety and public contracts.">
+<link rel="stylesheet" href="/static/suite.css"><meta name="theme-color" content="#070709">
+<style>
+  form.s { display: flex; gap: 8px; flex-wrap: wrap; } form.s input { flex: 1 1 260px; min-width: 0; }
+  .res { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); color: var(--text); }
+  .res:hover { text-decoration: none; } .res b { color: var(--accent); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .chip { font-size: 13px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line); }
+  .chip.good { color: var(--good); border-color: var(--good); } .chip.bad { color: var(--bad); border-color: var(--bad); }
+  .chip.warn { color: var(--warn); border-color: var(--warn); }
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 14px; }
+  .facts dt { color: var(--muted); } .facts dd { margin: 0; word-break: break-word; }
+  .row-item { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  svg text { fill: var(--text); font: 12px var(--font); } svg .lbl { fill: var(--muted); font-size: 11px; }
+  #busy { display: none; } .loading #busy { display: inline; }
+</style></head>
+<body>
+<header class="bs-head"><a href="https://github.com/kozimateo/blackstar">Black Star</a><span>Public records / 07</span></header>
+<main data-board="check"><div class="bs-code">Business registers</div><h1>Real Company</h1>
+  <p class="muted">Search by company name, VAT number, LEI, UK company number or website. We check official registries (GLEIF, EU VIES, Companies House, GEMI), sanctions lists, offshore leaks and public contracts.</p>
+  <form class="s" id="f"><input id="q" placeholder="e.g. EL094019245, 5299000J2N45DDNE4Y28, or a company name" aria-label="Company" required minlength="2">
+    <button class="primary" type="submit">Search</button></form>
+  <p id="busy" class="muted">Checking registries…</p><p id="err" class="v-dangerous"></p>
+  <section id="results" hidden><h2>Results</h2><div class="card" id="rlist"></div></section>
+  <section id="prof" hidden>
+    <div class="card"><h1 id="pname" style="margin:0"></h1><div class="muted" id="psub"></div><div class="chips" id="chips"></div></div>
+    <h2>Registration</h2><div class="card"><dl class="facts" id="reg"></dl></div>
+    <h2>Owners and directors</h2><div class="card"><div id="graph"></div><div id="people"></div></div>
+    <div id="sanbox" hidden><h2>Sanctions and PEP lists</h2><div class="card" id="san"></div></div>
+    <div id="leakbox" hidden><h2>Offshore Leaks (ICIJ)</h2><div class="card" id="leaks"></div></div>
+    <h2>Website</h2><div class="card" id="web"></div>
+    <h2>Public contracts</h2><div class="card" id="con"></div>
+    <h2>Red flags</h2><div class="card" id="flags"></div>
+    <p class="faint" style="font-size:12px" id="srcs"></p>
+  </section>
+</main>
+<footer>Official registry data, shown as published. People appear only in their public company roles. A red flag is a reason to look closer, not proof of wrongdoing.</footer>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const busy = on => document.body.classList.toggle("loading", on);
+const yrs = d => d == null ? null : d < 365 ? `${d} days` : `${Math.floor(d / 365)} years`;
+async function j(url, opt) { const r = await fetch(url, opt); const x = await r.json(); if (!r.ok) throw new Error(x.detail || "Request failed"); return x; }
+async function search(q) {
+  busy(true); $("#err").textContent = ""; $("#prof").hidden = true;
+  try {
+    const r = await j("/api/company/search?q=" + encodeURIComponent(q));
+    $("#results").hidden = false;
+    const notes = (r.notes || []).map(n => `<p class="muted">${esc(n)}</p>`).join("");
+    $("#rlist").innerHTML = notes + r.results.map(x => `<a class="res" href="/company/${x.id}"><b>${esc(x.name)}</b> <span class="muted">${esc(x.country || "")}${x.city ? " · " + esc(x.city) : ""}${x.status ? " · " + esc(x.status) : ""}${x.incorporated ? " · since " + esc(x.incorporated.slice(0, 4)) : ""}</span><br><span class="faint mono" style="font-size:12px">${esc(x.ids.join("  "))}</span></a>`).join("") || (notes ? "" : "<p class='muted'>No company found. Try the VAT number or LEI.</p>");
+    if (r.results.length === 1) location.href = "/company/" + r.results[0].id;
+  } catch (e) { $("#err").textContent = e.message; } finally { busy(false); }
+}
+function graph(p) {
+  const owners = p.people.filter(x => x.relation === "owner").slice(0, 6), officers = p.people.filter(x => x.relation === "officer").slice(0, 8);
+  if (!owners.length && !officers.length && !p.subsidiaries.length) return "<p class='muted'>No owners or directors in the registries we checked.</p>";
+  const W = 640, H = 300, cx = W / 2, cy = H / 2, nodes = [];
+  const place = (arr, y, kind) => arr.forEach((x, i) => nodes.push({...x, x: (W / (arr.length + 1)) * (i + 1), y, kind}));
+  place(owners, 50, "owner"); place(officers, H - 50, "officer");
+  const subs = p.subsidiaries.slice(0, 4); subs.forEach((s, i) => nodes.push({...s, x: W - 70, y: 80 + i * 45, kind: "sub"}));
+  const lines = nodes.map(n => `<line x1="${cx}" y1="${cy}" x2="${n.x}" y2="${n.y}" style="stroke:var(--faint)"/>`).join("");
+  const node = n => `<circle cx="${n.x}" cy="${n.y}" r="6" style="fill:${n.kind === "owner" ? "var(--accent)" : "var(--muted)"}"/><text x="${n.x}" y="${n.y + (n.kind === "officer" ? 20 : n.kind === "sub" ? -10 : -12)}" text-anchor="middle">${esc((n.name || "").slice(0, 22))}</text>`;
+  const circ = nodes.map(n => n.kind === "sub" || (n.kind === "owner" && n.country) ? `<a href="/company/${n.id}">${node(n)}</a>` : node(n)).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Ownership and directors">${lines}${circ}<circle cx="${cx}" cy="${cy}" r="10" style="fill:var(--text)"/><text x="${cx}" y="${cy + 28}" text-anchor="middle" style="font-weight:700">${esc(p.name.slice(0, 30))}</text><text class="lbl" x="8" y="14">owners</text><text class="lbl" x="8" y="${H - 6}">directors</text></svg>`;
+}
+async function load(id) {
+  busy(true); $("#err").textContent = "";
+  try {
+    const p = await j("/api/company/" + id);
+    $("#prof").hidden = false; $("#results").hidden = true;
+    $("#pname").textContent = p.name;
+    $("#psub").textContent = [p.country, p.ids.map(i => `${i.scheme.toUpperCase()} ${i.value}`).join(" · ")].filter(Boolean).join(" · ");
+    const r = p.registered, chips = [];
+    if (r.age_days != null) chips.push([r.age_days < 365 ? "bad" : r.age_days < 3 * 365 ? "warn" : "good", `Registered ${yrs(r.age_days)} ago`]);
+    if (r.status) chips.push([/inactive|dissolved|liquidat|struck|closed|ανενεργ|διαγρ/i.test(r.status) ? "bad" : /active|issued|normal|ενεργ/i.test(r.status) ? "good" : "warn", `Status: ${r.status}`]);
+    chips.push(p.sanctions.length ? ["bad", "On a sanctions/PEP list"] : ["good", "No sanctions match"]);
+    if (p.offshore_leaks.length) chips.push(["warn", "Name in Offshore Leaks"]);
+    if (p.flags.length) chips.push(["warn", `${p.flags.length} red flag${p.flags.length > 1 ? "s" : ""}`]);
+    $("#chips").innerHTML = chips.map(([k, t]) => `<span class="chip ${k}">${esc(t)}</span>`).join("");
+    const f = [["Incorporated", r.incorporated], ["Legal form", r.legal_form && /^[A-Z0-9]{4}$/.test(r.legal_form) ? `ELF code ${r.legal_form}` : r.legal_form], ["Status", r.status], ["Closed", r.dissolved], ["Address", r.address],
+      ["Registered office", r.registered_address !== r.address ? r.registered_address : null], ["Activity", Array.isArray(r.activity) ? r.activity.join(", ") : r.activity],
+      ["Last accounts / filing", r.last_accounts], ["Also known as", p.other_names.join("; ")]];
+    $("#reg").innerHTML = f.filter(x => x[1]).map(x => `<dt>${x[0]}</dt><dd>${esc(x[1])}</dd>`).join("");
+    $("#graph").innerHTML = graph(p);
+    $("#people").innerHTML = p.people.map(x => `<div class="row-item"><b>${esc(x.name)}</b> <span class="muted">${esc(x.relation)}${x.role ? " · " + esc(x.role) : ""}${x.share ? " · " + esc([].concat(x.share).join(", ")) : ""}${x.from ? " · from " + esc(x.from) : ""}${x.to ? " to " + esc(x.to) : ""}${x.basis ? " · " + esc(x.basis) : ""}</span></div>`).join("");
+    $("#sanbox").hidden = !p.sanctions.length;
+    $("#san").innerHTML = p.sanctions.map(s => `<div class="row-item"><b class="v-dangerous">${esc(s.who)}</b> matches <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.list_name)}</a> <span class="muted">(${esc((s.topics || []).join(", "))}; matched on ${esc((s.basis || []).join(" + "))})</span></div>`).join("");
+    $("#leakbox").hidden = !p.offshore_leaks.length;
+    $("#leaks").innerHTML = p.offshore_leaks.map(l => `<div class="row-item"><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.name)}</a> <span class="muted">${esc(l.jurisdiction || "")} · ${esc(l.source || "")}</span><br><span class="faint" style="font-size:12px">Same name only. Check before drawing conclusions.</span></div>`).join("");
+    $("#web").innerHTML = r.website ? `<p>${esc(r.website)} <button id="wc" type="button">Check website safety</button></p><div id="wres"></div>` : "<p class='muted'>No website on record.</p>";
+    if (r.website) $("#wc").onclick = async () => { $("#wres").textContent = "Checking…"; try { const w = await j(`/api/company/${id}/website`, {method: "POST"}); $("#wres").innerHTML = `<b class="v-${w.verdict.toLowerCase()}">${w.verdict} · ${w.score}</b> <span class="muted">${w.domain.registered ? "domain registered " + esc(w.domain.registered) : ""}</span> `; } catch (e) { $("#wres").textContent = e.message; } };
+    const c = p.contracts;
+    $("#con").innerHTML = c.count ? `<p><b>${c.count}</b> contracts won, total <b>€${Math.round(c.total_eur).toLocaleString()}</b></p>` + c.latest.map(x => `<div class="row-item">${esc(x.date || "")} · €${Math.round(x.value_eur || 0).toLocaleString()} <span class="muted">${esc(x.title || "")} ${x.cpv ? "(CPV " + esc(x.cpv) + ")" : ""}</span></div>`).join("") : "<p class='muted'>No public contracts found in the data we hold yet.</p>";
+    $("#flags").innerHTML = p.flags.length ? p.flags.map(x => `<div class="row-item"><span class="mono">${esc(x.detector)}</span> ${esc(x.summary)}<br><span class="faint" style="font-size:12px">Possible innocent reasons: ${esc((x.innocent_reasons || []).join("; "))}</span></div>`).join("") : "<p class='muted'>No red flags.</p>";
+    $("#srcs").innerHTML = p.sources.length ? "Sources: " + p.sources.map(s => `${esc(s.source)} (${esc(s.fetched)})`).join(", ") : "";
+  } catch (e) { $("#err").textContent = e.message; } finally { busy(false); }
+}
+$("#f").addEventListener("submit", e => { e.preventDefault(); search($("#q").value.trim()); });
+const m = location.pathname.match(/^\/company\/(\d+)$/); if (m) load(m[1]);
+const q = new URLSearchParams(location.search).get("q"); if (q) { $("#q").value = q; search(q); }
+</script>
+</body></html>
